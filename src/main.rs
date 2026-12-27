@@ -9,6 +9,7 @@ mod autostart;
 mod config;
 mod i18n;
 mod pet_window;
+mod sound;
 mod sprites;
 
 use std::process::ExitCode;
@@ -116,6 +117,7 @@ fn main() -> ExitCode {
         skin: options.skin.clone(),
         click_through: options.click_through,
         roam: options.roam,
+        sound: options.sound,
         lang: options.lang,
     };
     if current != saved {

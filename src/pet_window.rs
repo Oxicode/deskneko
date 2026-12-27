@@ -58,6 +58,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app::{Bounds, Cat, Point, IDLE_STOP_DISTANCE};
 use crate::config::{Hotkeys, Options, State};
 use crate::i18n::{Lang, Msg};
+use crate::sound::{Player, Sound, MAX_LEVEL};
 use crate::sprites::{Anim, Sheet, CELL, SKINS};
 
 const TIMER_ID: usize = 1;
@@ -81,6 +82,7 @@ const ID_CLICK_THROUGH: u32 = 2001;
 const ID_QUIT: u32 = 2002;
 const ID_ROAM: u32 = 2003;
 const ID_LANG_BASE: u32 = 3000;
+const ID_SOUND_BASE: u32 = 4000;
 
 // --- state shared with the mouse hook --------------------------------------
 // The hook is `extern "system"` and runs on the same thread as the window, but
@@ -122,6 +124,7 @@ struct Pet {
     sheet: Sheet,
     cat: Cat,
     state: State,
+    player: Player,
     click_through: bool,
     /// Explicit `--scale`: ignores `WM_DPICHANGED` (the user asked for a fixed size).
     scale_pinned: bool,
@@ -295,6 +298,9 @@ impl Pet {
         }
         let bounds = self.bounds();
         self.cat.tick(bounds);
+        if let Some(sound) = self.cat.sound.take() {
+            self.player.play(sound, self.state.sound);
+        }
         self.render();
 
         // Arm the immediate reaction when the cat is stopped next to the cursor.
@@ -378,6 +384,7 @@ impl Pet {
             skin: self.state.skin.clone(),
             click_through: self.click_through,
             roam: self.cat.roam,
+            sound: self.state.sound,
             lang: self.state.lang,
         };
         if let Err(error) = state.save() {
@@ -449,6 +456,13 @@ impl Pet {
     fn toggle_roam(&mut self) {
         self.cat.roam = !self.cat.roam;
         self.cat.mouse = self.cat.pos;
+        self.save_state();
+    }
+
+    /// Also plays a meow, so the chosen level can be heard.
+    fn set_sound(&mut self, level: u8) {
+        self.state.sound = level;
+        self.player.play(Sound::Meow, level);
         self.save_state();
     }
 
@@ -547,6 +561,27 @@ impl Pet {
 
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
+            let sound_menu = CreatePopupMenu();
+            if !sound_menu.is_null() {
+                for level in 0..=MAX_LEVEL {
+                    let text = if level == 0 {
+                        Msg::MenuSoundOff.text(self.state.lang)
+                    } else {
+                        level.to_string()
+                    };
+                    let flags = MF_STRING
+                        | if self.state.sound == level {
+                            MF_CHECKED
+                        } else {
+                            0
+                        };
+                    let id = ID_SOUND_BASE as usize + level as usize;
+                    AppendMenuW(sound_menu, flags, id, wide(&text).as_ptr());
+                }
+                let sound_label = wide(&Msg::MenuSound.text(self.state.lang));
+                AppendMenuW(menu, MF_POPUP, sound_menu as usize, sound_label.as_ptr());
+            }
+
             // Language submenu: each language appears in its own language.
             let lang_menu = CreatePopupMenu();
             if !lang_menu.is_null() {
@@ -629,6 +664,9 @@ impl Pet {
             id if (ID_SKIN_BASE..ID_SKIN_BASE + SKINS.len() as u32).contains(&id) => {
                 let skin = SKINS[(id - ID_SKIN_BASE) as usize].0;
                 self.set_skin(skin);
+            }
+            id if (ID_SOUND_BASE..=ID_SOUND_BASE + MAX_LEVEL as u32).contains(&id) => {
+                self.set_sound((id - ID_SOUND_BASE) as u8);
             }
             id if (ID_LANG_BASE..ID_LANG_BASE + Lang::ALL.len() as u32).contains(&id) => {
                 let lang = Lang::ALL[(id - ID_LANG_BASE) as usize];
@@ -1004,6 +1042,7 @@ pub fn run(options: Options) -> Result<(), String> {
             skin: options.skin.clone(),
             click_through: options.click_through,
             roam: options.roam,
+            sound: options.sound,
             lang,
         };
         let seed = SystemTime::now()
@@ -1028,6 +1067,7 @@ pub fn run(options: Options) -> Result<(), String> {
             // slower than the web version (10 px per tick in CSS px).
             cat: Cat::new(start, start, options.speed * scale, seed),
             state,
+            player: Player::default(),
             click_through: options.click_through,
             scale_pinned: options.scale.is_some(),
             menu_open: false,

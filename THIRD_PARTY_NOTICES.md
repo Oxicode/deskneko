@@ -1,6 +1,6 @@
 # Third-party notices
 
-`deskneko` contains no third-party code. The sprite art in `assets/` comes from
+`deskneko` contains no third-party code. The cat sounds are listed at the end. The sprite art in `assets/` comes from
 the classic `oneko` program, which is **public domain**.
 
 ## Cat sprites — public domain
@@ -32,3 +32,34 @@ License status — public domain, per the upstream distribution and Debian's pac
 > — `debian/copyright` for `oneko` (`Copyright: 1990 Tatsuya Kato`, `License: public-domain`)
 
 Attribution is not required by that license; it is recorded here for clarity.
+
+## Cat sounds — MIT
+
+`assets/meow-1.wav`, `meow-2.wav`, `meow-3.wav`, `sleep.wav` and `wake.wav` are
+the sounds of the Neko pet from
+[Adrianotiger/desktopPet](https://github.com/Adrianotiger/desktopPet)
+(`Pets/neko/animations.xml`), normalized and converted from MP3 to 16 kHz mono WAV.
+
+```text
+MIT License
+
+Copyright (c) [2016] [Adriano Petrucci]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

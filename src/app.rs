@@ -9,6 +9,7 @@
 //!  * once stopped, there is a random chance (~1/200 per tick) of
 //!    dozing off or scratching itself.
 
+use crate::sound::Sound;
 use crate::sprites::{Anim, Cell};
 
 /// Distance (px) at which the cat considers it has "arrived" at the cursor.
@@ -70,6 +71,8 @@ pub struct Cat {
     pub grab_stop: bool,
     /// Wander between random spots (kept in `mouse`) instead of chasing the cursor.
     pub roam: bool,
+    /// Sound to make now; the window plays it and clears it.
+    pub sound: Option<Sound>,
     /// Spritesheet cell to draw right now.
     pub cell: Cell,
     rng: Rng,
@@ -90,6 +93,7 @@ impl Cat {
             grabbing: false,
             grab_stop: true,
             roam: false,
+            sound: None,
             cell: Anim::Idle.cells()[0],
             rng: Rng::new(seed),
         }
@@ -131,6 +135,10 @@ impl Cat {
 
         if (dist < self.speed || dist < IDLE_STOP_DISTANCE) && !self.force_sleep {
             self.idle(bounds);
+            // Sitting awake: a meow every ~3 minutes on average.
+            if self.idle_anim.is_none() && self.rng.next().is_multiple_of(1800) {
+                self.sound = Some(Sound::Meow);
+            }
             if self.roam && self.idle_anim.is_none() && self.rng.next().is_multiple_of(40) {
                 self.pick_roam_target();
             }
@@ -200,7 +208,14 @@ impl Cat {
                 } else {
                     self.cell = Anim::Sleeping.cell(self.idle_anim_frame / 4);
                 }
+                // One nap in four is heard, and so is one awakening in four.
+                if self.idle_anim_frame == 8 && self.rng.next().is_multiple_of(4) {
+                    self.sound = Some(Sound::Sleep);
+                }
                 if self.idle_anim_frame > 192 && !self.force_sleep {
+                    if self.rng.next().is_multiple_of(4) {
+                        self.sound = Some(Sound::Wake);
+                    }
                     self.reset_idle_animation();
                 }
             }
@@ -238,6 +253,7 @@ impl Cat {
 
     pub fn begin_grab(&mut self) {
         self.grabbing = true;
+        self.sound = Some(Sound::Meow);
         self.grab_stop = true;
     }
 

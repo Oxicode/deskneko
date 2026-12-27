@@ -10,6 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::i18n::{Lang, Msg};
+use crate::sound;
 use crate::sprites::{is_skin, SKINS};
 
 pub const DEFAULT_SPEED: f64 = 10.0;
@@ -54,6 +55,7 @@ pub struct Options {
     pub scale: Option<f64>,
     pub click_through: bool,
     pub roam: bool,
+    pub sound: u8,
     pub hotkeys: Hotkeys,
     pub lang: Lang,
     pub autostart: Option<bool>,
@@ -65,6 +67,7 @@ pub struct State {
     pub skin: String,
     pub click_through: bool,
     pub roam: bool,
+    pub sound: u8,
     pub lang: Lang,
 }
 
@@ -77,6 +80,7 @@ impl Default for State {
             // `--no-click-through` (or unchecking it in the tray menu).
             click_through: true,
             roam: false,
+            sound: sound::DEFAULT_LEVEL,
             lang: Lang::En,
         }
     }
@@ -100,6 +104,11 @@ impl State {
                 "skin" if is_skin(value) => state.skin = value.to_string(),
                 "click_through" => state.click_through = matches!(value, "1" | "true"),
                 "roam" => state.roam = matches!(value, "1" | "true"),
+                "sound" => {
+                    if let Some(level) = parse_sound(value) {
+                        state.sound = level;
+                    }
+                }
                 "lang" => {
                     if let Some(lang) = Lang::parse(value) {
                         state.lang = lang;
@@ -113,10 +122,11 @@ impl State {
 
     pub fn to_text(&self) -> String {
         format!(
-            "skin={}\nclick_through={}\nroam={}\nlang={}\n",
+            "skin={}\nclick_through={}\nroam={}\nsound={}\nlang={}\n",
             self.skin,
             if self.click_through { 1 } else { 0 },
             if self.roam { 1 } else { 0 },
+            self.sound,
             self.lang.code()
         )
     }
@@ -142,6 +152,10 @@ impl State {
     }
 }
 
+fn parse_sound(value: &str) -> Option<u8> {
+    value.parse().ok().filter(|v| *v <= sound::MAX_LEVEL)
+}
+
 pub struct ParseOutcome {
     pub options: Options,
     pub warnings: Vec<Msg>,
@@ -157,6 +171,7 @@ impl Options {
             scale: None,
             click_through: saved.click_through,
             roam: saved.roam,
+            sound: saved.sound,
             hotkeys: Hotkeys::WinAlt,
             lang: saved.lang,
             autostart: None,
@@ -191,6 +206,10 @@ impl Options {
                 "--no-click-through" => o.click_through = false,
                 "--roam" => o.roam = true,
                 "--no-roam" => o.roam = false,
+                "--sound" => match it.next().as_deref().and_then(parse_sound) {
+                    Some(v) => o.sound = v,
+                    None => warnings.push(Msg::InvalidSound),
+                },
                 "--hotkeys" => match it.next().as_deref().and_then(Hotkeys::parse) {
                     Some(v) => o.hotkeys = v,
                     None => warnings.push(Msg::InvalidHotkeys),
@@ -308,6 +327,7 @@ mod tests {
             skin: "pink".into(),
             click_through: false,
             roam: true,
+            sound: 3,
             lang: Lang::Es,
         };
         assert_eq!(State::from_text(&s.to_text()), s);
@@ -336,6 +356,7 @@ mod tests {
             skin: "classic".into(),
             click_through: true,
             roam: false,
+            sound: 0,
             lang: Lang::PtBr,
         };
         let out = Options::parse(["--skin", "dog"].iter().map(|s| s.to_string()), &saved);

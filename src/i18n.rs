@@ -51,6 +51,8 @@ pub enum Msg {
     MenuWake,
     MenuClickThrough,
     MenuRoam,
+    MenuSound,
+    MenuSoundOff,
     MenuLanguage,
     MenuQuit,
 
@@ -79,6 +81,7 @@ pub enum Msg {
     InvalidScale,
     InvalidHotkeys,
     InvalidLang,
+    InvalidSound,
     UnknownArg { arg: String },
 
     // autostart
@@ -117,6 +120,16 @@ impl Msg {
                 Lang::En => "Roam freely".into(),
                 Lang::PtBr => "Passear livremente".into(),
                 Lang::Es => "Pasear libremente".into(),
+            },
+            Msg::MenuSound => match lang {
+                Lang::En => "Sound".into(),
+                Lang::PtBr => "Som".into(),
+                Lang::Es => "Sonido".into(),
+            },
+            Msg::MenuSoundOff => match lang {
+                Lang::En => "Off".into(),
+                Lang::PtBr => "Desligado".into(),
+                Lang::Es => "Apagado".into(),
             },
             Msg::MenuLanguage => match lang {
                 Lang::En => "Language".into(),
@@ -228,6 +241,11 @@ impl Msg {
                 Lang::PtBr => "--lang espera en | pt-br | es".into(),
                 Lang::Es => "--lang espera en | pt-br | es".into(),
             },
+            Msg::InvalidSound => match lang {
+                Lang::En => "--sound expects a level from 0 (off) to 3".into(),
+                Lang::PtBr => "--sound espera um nível de 0 (desligado) a 3".into(),
+                Lang::Es => "--sound espera un nivel de 0 (apagado) a 3".into(),
+            },
             Msg::UnknownArg { arg } => match lang {
                 Lang::En => format!("unknown argument: {arg}"),
                 Lang::PtBr => format!("argumento desconhecido: {arg}"),
@@ -291,6 +309,7 @@ OPTIONS:
       --no-click-through the cat can be dragged and double-clicked again
       --roam             wander around instead of chasing the mouse
       --no-roam          chase the mouse (default)
+      --sound <level>    meow volume: 0 (off) to 3 (default 1)
       --hotkeys <mode>   win-alt (default) | shift | off
       --lang <code>      en (default) | pt-br | es
       --autostart        register the app to start with Windows
@@ -327,6 +346,7 @@ OPÇÕES:
       --no-click-through o gato volta a poder ser arrastado e clicado
       --roam             passeia sozinho em vez de perseguir o mouse
       --no-roam          persegue o mouse (padrão)
+      --sound <nível>    volume do miado: 0 (desligado) a 3 (padrão 1)
       --hotkeys <modo>   win-alt (padrão) | shift | off
       --lang <código>    en (padrão) | pt-br | es
       --autostart        registra o app para abrir com o Windows
@@ -363,6 +383,7 @@ OPCIONES:
       --no-click-through el gato se puede arrastrar y clicar de nuevo
       --roam             pasea solo en vez de perseguir el ratón
       --no-roam          persigue el ratón (por defecto)
+      --sound <nivel>    volumen del maullido: 0 (apagado) a 3 (por defecto 1)
       --hotkeys <modo>   win-alt (por defecto) | shift | off
       --lang <código>    en (por defecto) | pt-br | es
       --autostart        registra la app para iniciar con Windows
@@ -405,6 +426,8 @@ mod tests {
             Msg::MenuWake,
             Msg::MenuClickThrough,
             Msg::MenuRoam,
+            Msg::MenuSound,
+            Msg::MenuSoundOff,
             Msg::MenuLanguage,
             Msg::MenuQuit,
             Msg::HotkeyUnavailable {
