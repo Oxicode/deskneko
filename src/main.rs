@@ -115,6 +115,7 @@ fn main() -> ExitCode {
     let current = config::State {
         skin: options.skin.clone(),
         click_through: options.click_through,
+        roam: options.roam,
         lang: options.lang,
     };
     if current != saved {

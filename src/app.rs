@@ -68,6 +68,8 @@ pub struct Cat {
     pub nudge: bool,
     pub grabbing: bool,
     pub grab_stop: bool,
+    /// Wander between random spots (kept in `mouse`) instead of chasing the cursor.
+    pub roam: bool,
     /// Spritesheet cell to draw right now.
     pub cell: Cell,
     rng: Rng,
@@ -87,6 +89,7 @@ impl Cat {
             nudge: false,
             grabbing: false,
             grab_stop: true,
+            roam: false,
             cell: Anim::Idle.cells()[0],
             rng: Rng::new(seed),
         }
@@ -109,6 +112,12 @@ impl Cat {
             return;
         }
 
+        if self.roam && !self.force_sleep {
+            // The usable area can shrink (monitor unplugged): keep the target reachable.
+            self.mouse.x = self.mouse.x.clamp(bounds.min_x, bounds.max_x);
+            self.mouse.y = self.mouse.y.clamp(bounds.min_y, bounds.max_y);
+        }
+
         let dx = self.pos.x - self.mouse.x;
         let dy = self.pos.y - self.mouse.y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -122,6 +131,9 @@ impl Cat {
 
         if (dist < self.speed || dist < IDLE_STOP_DISTANCE) && !self.force_sleep {
             self.idle(bounds);
+            if self.roam && self.idle_anim.is_none() && self.rng.next().is_multiple_of(40) {
+                self.pick_roam_target();
+            }
             return;
         }
 
@@ -142,6 +154,14 @@ impl Cat {
         self.pos.y -= ny * self.speed;
         self.pos.x = self.pos.x.clamp(bounds.min_x, bounds.max_x);
         self.pos.y = self.pos.y.clamp(bounds.min_y, bounds.max_y);
+    }
+
+    /// Next stroll: one of the 8 directions, 10 to 35 steps away.
+    fn pick_roam_target(&mut self) {
+        let angle = (self.rng.next() % 8) as f64 * std::f64::consts::FRAC_PI_4;
+        let length = (10 + self.rng.next() % 26) as f64 * self.speed;
+        self.mouse.x = self.pos.x + angle.cos() * length;
+        self.mouse.y = self.pos.y + angle.sin() * length;
     }
 
     fn idle(&mut self, bounds: Bounds) {
@@ -226,9 +246,9 @@ impl Cat {
         self.grab_stop = true;
         self.nudge = true;
         self.reset_idle_animation();
-        if self.force_sleep {
-            // A sleeping cat stays asleep where it was dropped, instead of
-            // running back to the spot where sleep was toggled on.
+        if self.force_sleep || self.roam {
+            // A sleeping or roaming cat stays where it was dropped, instead of
+            // running back to its previous target.
             self.mouse = self.pos;
         }
     }

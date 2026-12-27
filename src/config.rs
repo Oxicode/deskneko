@@ -53,6 +53,7 @@ pub struct Options {
     pub interval_ms: u32,
     pub scale: Option<f64>,
     pub click_through: bool,
+    pub roam: bool,
     pub hotkeys: Hotkeys,
     pub lang: Lang,
     pub autostart: Option<bool>,
@@ -63,6 +64,7 @@ pub struct Options {
 pub struct State {
     pub skin: String,
     pub click_through: bool,
+    pub roam: bool,
     pub lang: Lang,
 }
 
@@ -74,6 +76,7 @@ impl Default for State {
             // mouse passes through. Dragging/clicking requires
             // `--no-click-through` (or unchecking it in the tray menu).
             click_through: true,
+            roam: false,
             lang: Lang::En,
         }
     }
@@ -96,6 +99,7 @@ impl State {
             match key.trim() {
                 "skin" if is_skin(value) => state.skin = value.to_string(),
                 "click_through" => state.click_through = matches!(value, "1" | "true"),
+                "roam" => state.roam = matches!(value, "1" | "true"),
                 "lang" => {
                     if let Some(lang) = Lang::parse(value) {
                         state.lang = lang;
@@ -109,9 +113,10 @@ impl State {
 
     pub fn to_text(&self) -> String {
         format!(
-            "skin={}\nclick_through={}\nlang={}\n",
+            "skin={}\nclick_through={}\nroam={}\nlang={}\n",
             self.skin,
             if self.click_through { 1 } else { 0 },
+            if self.roam { 1 } else { 0 },
             self.lang.code()
         )
     }
@@ -151,6 +156,7 @@ impl Options {
             interval_ms: DEFAULT_INTERVAL_MS,
             scale: None,
             click_through: saved.click_through,
+            roam: saved.roam,
             hotkeys: Hotkeys::WinAlt,
             lang: saved.lang,
             autostart: None,
@@ -183,6 +189,8 @@ impl Options {
                 },
                 "--click-through" => o.click_through = true,
                 "--no-click-through" => o.click_through = false,
+                "--roam" => o.roam = true,
+                "--no-roam" => o.roam = false,
                 "--hotkeys" => match it.next().as_deref().and_then(Hotkeys::parse) {
                     Some(v) => o.hotkeys = v,
                     None => warnings.push(Msg::InvalidHotkeys),
@@ -299,6 +307,7 @@ mod tests {
         let s = State {
             skin: "pink".into(),
             click_through: false,
+            roam: true,
             lang: Lang::Es,
         };
         assert_eq!(State::from_text(&s.to_text()), s);
@@ -326,6 +335,7 @@ mod tests {
         let saved = State {
             skin: "classic".into(),
             click_through: true,
+            roam: false,
             lang: Lang::PtBr,
         };
         let out = Options::parse(["--skin", "dog"].iter().map(|s| s.to_string()), &saved);

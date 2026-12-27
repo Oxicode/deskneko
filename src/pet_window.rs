@@ -20,9 +20,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+    GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -78,6 +79,7 @@ const ID_SKIN_BASE: u32 = 1000;
 const ID_SLEEP: u32 = 2000;
 const ID_CLICK_THROUGH: u32 = 2001;
 const ID_QUIT: u32 = 2002;
+const ID_ROAM: u32 = 2003;
 const ID_LANG_BASE: u32 = 3000;
 
 // --- state shared with the mouse hook --------------------------------------
@@ -135,6 +137,23 @@ struct Pet {
 impl Pet {
     fn bounds(&self) -> Bounds {
         let half = self.side as f64 / 2.0;
+        if self.cat.roam {
+            // Stay on one monitor: with several, the virtual screen can have
+            // areas that no monitor shows.
+            unsafe {
+                let mut info: MONITORINFO = zeroed();
+                info.cbSize = size_of::<MONITORINFO>() as u32;
+                let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    return Bounds {
+                        min_x: info.rcWork.left as f64 + half,
+                        min_y: info.rcWork.top as f64 + half,
+                        max_x: info.rcWork.right as f64 - half,
+                        max_y: info.rcWork.bottom as f64 - half,
+                    };
+                }
+            }
+        }
         unsafe {
             let (vx, vy) = (
                 GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -271,7 +290,7 @@ impl Pet {
     }
 
     fn tick(&mut self) {
-        if !self.cat.force_sleep {
+        if !self.cat.force_sleep && !self.cat.roam {
             self.cat.mouse = self.cursor();
         }
         let bounds = self.bounds();
@@ -282,7 +301,10 @@ impl Pet {
         let dx = self.cat.pos.x - self.cat.mouse.x;
         let dy = self.cat.pos.y - self.cat.mouse.y;
         let close = (dx * dx + dy * dy).sqrt() < IDLE_STOP_DISTANCE;
-        HOOK_ARMED.store(close && !self.hook.is_null(), Ordering::Relaxed);
+        HOOK_ARMED.store(
+            close && !self.cat.roam && !self.hook.is_null(),
+            Ordering::Relaxed,
+        );
     }
 
     fn on_timer(&mut self) {
@@ -355,6 +377,7 @@ impl Pet {
         let state = State {
             skin: self.state.skin.clone(),
             click_through: self.click_through,
+            roam: self.cat.roam,
             lang: self.state.lang,
         };
         if let Err(error) = state.save() {
@@ -420,6 +443,12 @@ impl Pet {
             };
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
         }
+        self.save_state();
+    }
+
+    fn toggle_roam(&mut self) {
+        self.cat.roam = !self.cat.roam;
+        self.cat.mouse = self.cat.pos;
         self.save_state();
     }
 
@@ -512,6 +541,10 @@ impl Pet {
             let flags = MF_STRING | if self.click_through { MF_CHECKED } else { 0 };
             AppendMenuW(menu, flags, ID_CLICK_THROUGH as usize, click_text.as_ptr());
 
+            let roam_text = wide(&Msg::MenuRoam.text(self.state.lang));
+            let flags = MF_STRING | if self.cat.roam { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, flags, ID_ROAM as usize, roam_text.as_ptr());
+
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
             // Language submenu: each language appears in its own language.
@@ -589,6 +622,7 @@ impl Pet {
             0 => {}
             ID_SLEEP => self.toggle_sleep(),
             ID_CLICK_THROUGH => self.toggle_click_through(),
+            ID_ROAM => self.toggle_roam(),
             ID_QUIT => unsafe {
                 DestroyWindow(self.hwnd);
             },
@@ -969,6 +1003,7 @@ pub fn run(options: Options) -> Result<(), String> {
         let state = State {
             skin: options.skin.clone(),
             click_through: options.click_through,
+            roam: options.roam,
             lang,
         };
         let seed = SystemTime::now()
@@ -1002,6 +1037,8 @@ pub fn run(options: Options) -> Result<(), String> {
             tray_visible: false,
             hook: null_mut(),
         });
+
+        pet.cat.roam = options.roam;
 
         // `GetDpiForSystem` gives the primary monitor's DPI, not the monitor
         // where the window landed; `GetDpiForWindow` handles starting on a

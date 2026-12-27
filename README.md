@@ -30,6 +30,7 @@ The final executable lands in `target\release\deskneko.exe` (~240 KB, sprites em
 | Action | How |
 |---|---|
 | Chase the mouse | automatic |
+| Roam freely instead | tray menu or `--roam` |
 | Mouse passes through the cat | **default**; `Win+Alt+C` or the tray menu toggles it |
 | Drag the cat | left-button drag (only with click-through off) |
 | Sleep / wake up | `Win+Alt+Z`, double-click the cat (only without click-through) or the tray menu |
@@ -55,6 +56,8 @@ The tray icon is the active skin's own `idle` sprite; on Windows 11 it may land 
     --scale <factor>   cat size (fixes the scale; default: monitor DPI)
     --click-through    the mouse passes through the cat (default)
     --no-click-through the cat can be dragged and clicked again
+    --roam             wander around instead of chasing the mouse
+    --no-roam          chase the mouse (default)
     --hotkeys <mode>   win-alt (default) | shift | off
     --lang <code>      en (default) | pt-br | es
     --autostart        register the app to start with Windows
@@ -64,11 +67,12 @@ The tray icon is the active skin's own `idle` sprite; on Windows 11 it may land 
 
 ### State and languages
 
-The chosen options (skin, click-through and language) live in **`deskneko.ini`, next to the `.exe`** — in whatever folder you put the executable. Nothing is written to `%APPDATA%`.
+The chosen options (skin, click-through, roaming and language) live in **`deskneko.ini`, next to the `.exe`** — in whatever folder you put the executable. Nothing is written to `%APPDATA%`.
 
 ```ini
 skin=classic
 click_through=1
+roam=0
 lang=en
 ```
 

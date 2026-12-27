@@ -50,6 +50,7 @@ pub enum Msg {
     MenuSleep,
     MenuWake,
     MenuClickThrough,
+    MenuRoam,
     MenuLanguage,
     MenuQuit,
 
@@ -111,6 +112,11 @@ impl Msg {
                 Lang::En => "Mouse passes through the cat".into(),
                 Lang::PtBr => "O mouse atravessa o gato".into(),
                 Lang::Es => "El ratón atraviesa al gato".into(),
+            },
+            Msg::MenuRoam => match lang {
+                Lang::En => "Roam freely".into(),
+                Lang::PtBr => "Passear livremente".into(),
+                Lang::Es => "Pasear libremente".into(),
             },
             Msg::MenuLanguage => match lang {
                 Lang::En => "Language".into(),
@@ -283,6 +289,8 @@ OPTIONS:
       --scale <factor>   cat size (default: monitor DPI)
       --click-through    the mouse passes through the cat (default)
       --no-click-through the cat can be dragged and double-clicked again
+      --roam             wander around instead of chasing the mouse
+      --no-roam          chase the mouse (default)
       --hotkeys <mode>   win-alt (default) | shift | off
       --lang <code>      en (default) | pt-br | es
       --autostart        register the app to start with Windows
@@ -317,6 +325,8 @@ OPÇÕES:
       --scale <fator>    tamanho do gato (padrão: DPI do monitor)
       --click-through    o mouse atravessa o gato (padrão)
       --no-click-through o gato volta a poder ser arrastado e clicado
+      --roam             passeia sozinho em vez de perseguir o mouse
+      --no-roam          persegue o mouse (padrão)
       --hotkeys <modo>   win-alt (padrão) | shift | off
       --lang <código>    en (padrão) | pt-br | es
       --autostart        registra o app para abrir com o Windows
@@ -351,6 +361,8 @@ OPCIONES:
       --scale <factor>   tamaño del gato (por defecto: DPI del monitor)
       --click-through    el ratón atraviesa al gato (por defecto)
       --no-click-through el gato se puede arrastrar y clicar de nuevo
+      --roam             pasea solo en vez de perseguir el ratón
+      --no-roam          persigue el ratón (por defecto)
       --hotkeys <modo>   win-alt (por defecto) | shift | off
       --lang <código>    en (por defecto) | pt-br | es
       --autostart        registra la app para iniciar con Windows
@@ -392,6 +404,7 @@ mod tests {
             Msg::MenuSleep,
             Msg::MenuWake,
             Msg::MenuClickThrough,
+            Msg::MenuRoam,
             Msg::MenuLanguage,
             Msg::MenuQuit,
             Msg::HotkeyUnavailable {
