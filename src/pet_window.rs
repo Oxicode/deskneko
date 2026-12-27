@@ -68,7 +68,7 @@ const TIMER_ID: usize = 1;
 /// Separate, slow timer: only watches whether the cat is still in the topmost band.
 const TOPMOST_TIMER_ID: usize = 2;
 const TOPMOST_INTERVAL_MS: u32 = 2000;
-/// Smooth motion while falling or riding a window that moves.
+/// Smooth motion between ticks: walking, falling or riding a window.
 const FAST_TIMER_ID: usize = 3;
 const FAST_INTERVAL_MS: u32 = 15;
 /// The ride goes back to the normal tick after this long without moving.
@@ -80,9 +80,11 @@ const AWAY_MS: u32 = 5 * 60 * 1000;
 const FOOT: f64 = 13.0;
 /// Dropping the cat this close to a window edge sticks it there.
 const SNAP: f64 = 24.0;
-/// Slower releases (px/s) just drop the cat; faster ones throw it, up to the limit.
-const THROW_MIN: f64 = 300.0;
+/// Slower releases (px/s) just drop the cat; faster ones throw it, up to the
+/// limit and with only part of the speed of the hand.
+const THROW_MIN: f64 = 500.0;
 const THROW_MAX: f64 = 2500.0;
+const THROW_FORCE: f64 = 1.0 / 3.0;
 /// Only the end of the drag counts for the throw.
 const THROW_MS: u128 = 80;
 
@@ -175,7 +177,9 @@ struct Pet {
     /// Only exists while there is a mouse to chase.
     mouse_window: Option<MouseWindow>,
     /// Cell and position on screen; `None` when the pixels are out of date.
-    drawn: Option<(Cell, Point)>,
+    drawn: Option<(Cell, i32, i32)>,
+    /// Where the step being shown started, and when.
+    glide: Option<(Point, Instant)>,
     /// Last step of the fast timer, while it runs.
     fast: Option<Instant>,
     /// Last time the window under the cat moved.
@@ -237,16 +241,42 @@ impl Pet {
     /// Shows the cat as it is now. Most ticks change nothing (it sits or
     /// sleeps), so only what is different is redrawn.
     fn render(&mut self) {
-        let now = (self.cat.cell, self.cat.pos);
+        let (cell, at) = (self.cat.cell, corner(self.shown(), self.side));
+        let now = (cell, at.x, at.y);
         if self.drawn == Some(now) {
             return;
         }
-        if self.drawn.is_none_or(|(cell, _)| cell != now.0) {
+        if self.drawn.is_some_and(|(drawn, ..)| drawn == cell) {
+            unsafe { move_to(self.hwnd, at) };
+        } else {
             let out = unsafe { std::slice::from_raw_parts_mut(self.bits, self.pixel_count) };
-            self.sheet.blit(now.0, self.scale, out);
+            self.sheet.blit(cell, self.scale, out);
+            unsafe { present(self.hwnd, self.hdc_screen, self.hdc_mem, self.side, at) };
         }
         self.drawn = Some(now);
-        unsafe { present(self.hwnd, self.hdc_screen, self.hdc_mem, self.side, now.1) };
+    }
+
+    /// How much of the last step has been shown, from 0 to 1.
+    fn progress(&self) -> f64 {
+        self.glide.map_or(1.0, |(_, start)| {
+            (start.elapsed().as_secs_f64() * 1000.0 / self.interval_ms as f64).min(1.0)
+        })
+    }
+
+    /// Position on screen: slides from the previous step to `cat.pos`.
+    fn shown(&self) -> Point {
+        let (to, t) = (self.cat.pos, self.progress());
+        match self.glide {
+            Some((from, _)) => {
+                Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+            }
+            None => to,
+        }
+    }
+
+    fn glide_from(&mut self, from: Point) {
+        self.glide = Some((from, Instant::now()));
+        self.start_fast_timer();
     }
 
     /// The hook makes Windows call us on every mouse movement: it is only
@@ -368,7 +398,11 @@ impl Pet {
         let bounds = self.bounds();
         self.cat.set_away(idle_ms() > AWAY_MS);
         self.update_perch(bounds);
+        let (from, before) = (self.shown(), self.cat.pos);
         self.cat.tick(bounds);
+        if self.cat.roam && (self.cat.pos != before || self.cat.prey.is_some()) {
+            self.glide_from(from);
+        }
         self.show_mouse();
         if let Some(sound) = self.cat.sound.take() {
             self.player.play(sound, self.state.sound);
@@ -414,9 +448,13 @@ impl Pet {
             let before = self.cat.pos;
             self.cat.set_perch(spot);
             if self.cat.pos != before {
+                self.glide = None;
                 self.ride = Some(Instant::now());
             }
-            if self.cat.falling.is_some() || self.cat.pos != before {
+            if self.cat.falling.is_some() {
+                self.glide = None;
+                self.start_fast_timer();
+            } else if self.cat.pos != before {
                 self.start_fast_timer();
             }
         }
@@ -435,6 +473,7 @@ impl Pet {
             return;
         };
         self.fast = Some(Instant::now());
+        let riding = self.ride.is_some_and(|t| t.elapsed().as_millis() < RIDE_MS);
         let bounds = self.bounds();
         if self.cat.falling.is_some() {
             let feet = self.feet();
@@ -444,13 +483,16 @@ impl Pet {
                 let floor = Point::new(self.cat.pos.x, bounds.max_y);
                 self.cat.land(floor, false);
             }
-        } else if self.cat.perched && !self.cat.seek_perch {
+        } else if riding && self.cat.perched && !self.cat.seek_perch {
             self.update_perch(bounds);
         }
+        if self.progress() >= 1.0 {
+            self.glide = None;
+        }
+        self.show_mouse();
         self.render();
 
-        let riding = self.ride.is_some_and(|t| t.elapsed().as_millis() < RIDE_MS);
-        if self.cat.falling.is_none() && !riding {
+        if self.cat.falling.is_none() && self.glide.is_none() && !riding {
             self.fast = None;
             unsafe { KillTimer(self.hwnd, FAST_TIMER_ID) };
         }
@@ -477,7 +519,7 @@ impl Pet {
     }
 
     fn show_mouse(&mut self) {
-        let Some(prey) = self.cat.prey else {
+        let Some(prey) = self.cat.prey_at(self.progress()) else {
             self.mouse_window = None;
             return;
         };
@@ -508,6 +550,9 @@ impl Pet {
             GetCursorPos(&mut cursor);
             SetCapture(self.hwnd);
         }
+        // Grab it where it is seen, not where the step ends.
+        self.cat.pos = self.shown();
+        self.glide = None;
         self.drag = Some(Drag {
             start_cursor: cursor,
             start_pos: self.cat.pos,
@@ -564,12 +609,13 @@ impl Pet {
         } else {
             let thrown = drag.speed();
             if thrown.x.hypot(thrown.y) > THROW_MIN {
-                speed = thrown;
+                speed = Point::new(thrown.x * THROW_FORCE, thrown.y * THROW_FORCE);
                 snap = 0.0;
             }
         }
-        let feet = self.feet();
+        let (feet, from) = (self.feet(), self.cat.pos);
         if snap > 0.0 && self.land_between(feet - snap, feet + snap, bounds) {
+            self.glide_from(from);
             return;
         }
         if !click || drag.was_falling {
@@ -977,13 +1023,23 @@ impl Pet {
     }
 }
 
-/// Pushes `hdc_mem` to a layered window centered on `center`.
-pub unsafe fn present(hwnd: HWND, hdc_screen: HDC, hdc_mem: HDC, side: i32, center: Point) {
+/// Top-left corner of a square window of `side` pixels around `center`.
+pub fn corner(center: Point, side: i32) -> POINT {
     let half = side as f64 / 2.0;
-    let dst = POINT {
+    POINT {
         x: (center.x - half).round() as i32,
         y: (center.y - half).round() as i32,
-    };
+    }
+}
+
+/// Moves a layered window without drawing it again.
+pub unsafe fn move_to(hwnd: HWND, at: POINT) {
+    let (screen, mem) = (null_mut(), null_mut());
+    UpdateLayeredWindow(hwnd, screen, &at, null(), mem, null(), 0, null(), 0);
+}
+
+/// Pushes `hdc_mem` to a layered window with its top-left corner at `at`.
+pub unsafe fn present(hwnd: HWND, hdc_screen: HDC, hdc_mem: HDC, side: i32, at: POINT) {
     let size = SIZE { cx: side, cy: side };
     let src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -993,7 +1049,7 @@ pub unsafe fn present(hwnd: HWND, hdc_screen: HDC, hdc_mem: HDC, side: i32, cent
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
     UpdateLayeredWindow(
-        hwnd, hdc_screen, &dst, &size, hdc_mem, &src, 0, &blend, ULW_ALPHA,
+        hwnd, hdc_screen, &at, &size, hdc_mem, &src, 0, &blend, ULW_ALPHA,
     );
 }
 
@@ -1309,6 +1365,7 @@ pub fn run(options: Options) -> Result<(), String> {
             perch: None,
             mouse_window: None,
             drawn: None,
+            glide: None,
             fast: None,
             ride: None,
             hidden: false,

@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::{Point, Prey};
-use crate::pet_window::{make_dib, pixel_side, present, wide, WINDOW_CLASS};
-use crate::sprites::{Sheet, MOUSE_FRAMES};
+use crate::pet_window::{corner, make_dib, move_to, pixel_side, present, wide, WINDOW_CLASS};
+use crate::sprites::{Cell, Sheet, MOUSE_FRAMES};
 
 /// The mouse's paws are higher in the cell than the cat's: lines them up.
 const DROP: f64 = 3.0;
@@ -31,6 +31,8 @@ pub struct MouseWindow {
     side: i32,
     scale: f64,
     sheet: Sheet,
+    /// Cell now on screen.
+    drawn: Option<Cell>,
 }
 
 impl MouseWindow {
@@ -79,6 +81,7 @@ impl MouseWindow {
                 side,
                 scale,
                 sheet,
+                drawn: None,
             })
         }
     }
@@ -86,13 +89,21 @@ impl MouseWindow {
     pub fn show(&mut self, prey: &Prey) {
         let cell = ((prey.frame % MOUSE_FRAMES) as u8, (prey.dir > 0.0) as u8);
         let center = Point::new(prey.pos.x, prey.pos.y + DROP * self.scale);
+        let at = corner(center, self.side);
+        if self.drawn == Some(cell) {
+            unsafe { move_to(self.hwnd, at) };
+            return;
+        }
         let len = (self.side * self.side * 4) as usize;
         unsafe {
             let out = std::slice::from_raw_parts_mut(self.bits, len);
             self.sheet.blit(cell, self.scale, out);
-            present(self.hwnd, self.hdc_screen, self.hdc_mem, self.side, center);
-            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            present(self.hwnd, self.hdc_screen, self.hdc_mem, self.side, at);
+            if self.drawn.is_none() {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
         }
+        self.drawn = Some(cell);
     }
 }
 

@@ -39,6 +39,9 @@ pub struct Bounds {
     pub max_y: f64,
 }
 
+/// Speed of the mouse, compared to the cat's.
+const PREY_SPEED: f64 = 1.1;
+
 /// The mouse the cat runs after while roaming.
 #[derive(Clone, Copy, Debug)]
 pub struct Prey {
@@ -49,8 +52,10 @@ pub struct Prey {
 }
 
 /// Falling, in px at 100% scale: acceleration (px/s²) and top speed (px/s).
-const GRAVITY: f64 = 2500.0;
-const MAX_FALL: f64 = 1800.0;
+const GRAVITY: f64 = 1700.0;
+const MAX_FALL: f64 = 1200.0;
+/// Part of the sideways speed kept after touching a side of the screen.
+const BOUNCE: f64 = 0.25;
 
 /// xorshift64* — enough randomness for "occasionally nap",
 /// without pulling in the `rand` crate.
@@ -249,7 +254,7 @@ impl Cat {
         let Some(prey) = self.prey.as_mut() else {
             return;
         };
-        prey.pos.x += prey.dir * self.speed * 1.1;
+        prey.pos.x += prey.dir * self.speed * PREY_SPEED;
         prey.frame += 1;
         let pos = prey.pos;
         if !self.force_sleep && !self.grabbing {
@@ -258,6 +263,13 @@ impl Cat {
         if pos.x <= bounds.min_x || pos.x >= bounds.max_x {
             self.prey = None;
         }
+    }
+
+    /// Where the mouse is, `t` (0 to 1) of the way through its last step.
+    pub fn prey_at(&self, t: f64) -> Option<Prey> {
+        let mut prey = self.prey?;
+        prey.pos.x -= prey.dir * self.speed * PREY_SPEED * (1.0 - t);
+        Some(prey)
     }
 
     /// Random number for the window code (which spot to climb to).
@@ -297,7 +309,7 @@ impl Cat {
         self.falling = Some(speed);
     }
 
-    /// Moves a falling cat for `dt` seconds. It bounces off the sides; where
+    /// Moves a falling cat for `dt` seconds. It bounces softly off the sides; where
     /// it lands is up to the window code.
     pub fn fall_step(&mut self, dt: f64, scale: f64, bounds: Bounds) {
         let Some(v) = self.falling.as_mut() else {
@@ -307,7 +319,7 @@ impl Cat {
         self.pos.x += v.x * dt;
         self.pos.y += v.y * dt;
         if self.pos.x < bounds.min_x || self.pos.x > bounds.max_x {
-            v.x *= -0.5;
+            v.x *= -BOUNCE;
             self.pos.x = self.pos.x.clamp(bounds.min_x, bounds.max_x);
         }
         if self.pos.y < bounds.min_y {
