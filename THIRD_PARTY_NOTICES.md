@@ -1,6 +1,6 @@
 # Third-party notices
 
-`deskneko` contains no third-party code. The cat sounds are listed at the end. The sprite art in `assets/` comes from
+`deskneko` contains no third-party code. The cat sounds and the mouse are listed at the end. The sprite art in `assets/` comes from
 the classic `oneko` program, which is **public domain**.
 
 ## Cat sprites — public domain
@@ -33,12 +33,15 @@ License status — public domain, per the upstream distribution and Debian's pac
 
 Attribution is not required by that license; it is recorded here for clarity.
 
-## Cat sounds — MIT
+## Cat sounds and mouse — MIT
 
 `assets/meow-1.wav`, `meow-2.wav`, `sleep.wav` and `wake.wav` are sounds of the
 Neko pet from
 [Adrianotiger/desktopPet](https://github.com/Adrianotiger/desktopPet)
 (`Pets/neko/animations.xml`), normalized and converted from MP3 to 16 kHz mono WAV.
+
+`assets/mouse.gif` holds the three mouse frames of the same file, plus their
+mirror image. That pet credits its sprites to [webneko.net](https://webneko.net/).
 
 ```text
 MIT License

@@ -13,6 +13,9 @@ are indexed by animation in `../src/sprites.rs`.
 | `deskneko-vaporwave.gif` | vaporwave |
 | `deskneko-pink.gif` | pink |
 
+`mouse.gif` (96×64) is the mouse the cat chases: 3 frames running left, 3 running
+right. Unlike the sheets above it is MIT, see the notices.
+
 The art is **public domain**, taken from the original `oneko` program — see
 `../THIRD_PARTY_NOTICES.md` for the full provenance. Free to use, modify and
 redistribute, for educational or personal projects included.

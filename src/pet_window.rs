@@ -57,15 +57,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::{Bounds, Cat, Point, IDLE_STOP_DISTANCE};
 use crate::config::{Hotkeys, Options, State};
+use crate::desktop::{idle_ms, stands_inside, Perch};
 use crate::i18n::{Lang, Msg};
+use crate::mouse_window::MouseWindow;
 use crate::sound::{Player, Sound, MAX_LEVEL};
 use crate::sprites::{Anim, Sheet, CELL, SKINS};
 
+pub const WINDOW_CLASS: &str = "DeskNekoWindow";
 const TIMER_ID: usize = 1;
 /// Separate, slow timer: only watches whether the cat is still in the topmost band.
 const TOPMOST_TIMER_ID: usize = 2;
 const TOPMOST_INTERVAL_MS: u32 = 2000;
 const TRAY_UID: u32 = 1;
+/// Without input for this long, the cat naps until somebody is back.
+const AWAY_MS: u32 = 5 * 60 * 1000;
+/// Feet of the sitting cat, in sheet pixels below the center of the cell.
+const FOOT: f64 = 13.0;
 
 /// Private window messages (above `WM_APP`).
 const WM_TRAY: u32 = WM_APP + 1;
@@ -96,11 +103,11 @@ static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 /// fires a single `WM_WAKE` (immediate reaction) and disarms.
 static HOOK_ARMED: AtomicBool = AtomicBool::new(false);
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn pixel_side(scale: f64) -> i32 {
+pub fn pixel_side(scale: f64) -> i32 {
     (CELL as f64 * scale).round().max(1.0) as i32
 }
 
@@ -123,6 +130,9 @@ struct Pet {
     interval_ms: u32,
     sheet: Sheet,
     cat: Cat,
+    perch: Option<Perch>,
+    /// Only exists while there is a mouse to chase.
+    mouse_window: Option<MouseWindow>,
     state: State,
     player: Player,
     click_through: bool,
@@ -183,35 +193,15 @@ impl Pet {
 
     /// Pushes the DIB to the screen and repositions the window, in a single call.
     fn present(&mut self) {
-        let half = self.side as f64 / 2.0;
-        let dst = POINT {
-            x: (self.cat.pos.x - half).round() as i32,
-            y: (self.cat.pos.y - half).round() as i32,
-        };
-        let size = SIZE {
-            cx: self.side,
-            cy: self.side,
-        };
-        let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
         unsafe {
-            UpdateLayeredWindow(
+            present(
                 self.hwnd,
                 self.hdc_screen,
-                &dst,
-                &size,
                 self.hdc_mem,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
-            );
-        }
+                self.side,
+                self.cat.pos,
+            )
+        };
     }
 
     /// Z-order watchdog. Other apps (borderless "fullscreen" windows, explorer
@@ -297,7 +287,10 @@ impl Pet {
             self.cat.mouse = self.cursor();
         }
         let bounds = self.bounds();
+        self.cat.set_away(idle_ms() > AWAY_MS);
+        self.update_perch(bounds);
         self.cat.tick(bounds);
+        self.show_mouse();
         if let Some(sound) = self.cat.sound.take() {
             self.player.play(sound, self.state.sound);
         }
@@ -311,6 +304,49 @@ impl Pet {
             close && !self.cat.roam && !self.hook.is_null(),
             Ordering::Relaxed,
         );
+    }
+
+    /// Looks for a window when the cat wants to climb one, and keeps the
+    /// target on it if the window moves.
+    fn update_perch(&mut self, bounds: Bounds) {
+        let foot = FOOT * self.scale;
+        if std::mem::take(&mut self.cat.seek_perch) {
+            let random = self.cat.random();
+            let along = self
+                .perch
+                .filter(|_| self.cat.perched)
+                .and_then(|p| p.along(random));
+            let perch = along.or_else(|| Perch::find(bounds, foot, random));
+            // The cat is not on the new spot yet: it has to walk there.
+            self.cat.set_perch(None);
+            self.perch = perch;
+            if let Some(spot) = perch.and_then(|p| p.spot()) {
+                self.cat.perched = true;
+                self.cat.mouse = Point::new(spot.x as f64, spot.y as f64 - foot);
+            }
+            return;
+        }
+        if self.cat.perched {
+            let spot = self
+                .perch
+                .and_then(|p| p.spot())
+                .filter(|p| stands_inside(*p, foot, bounds))
+                .map(|p| Point::new(p.x as f64, p.y as f64 - foot));
+            self.cat.set_perch(spot);
+        }
+    }
+
+    fn show_mouse(&mut self) {
+        let Some(prey) = self.cat.prey else {
+            self.mouse_window = None;
+            return;
+        };
+        if self.mouse_window.is_none() {
+            self.mouse_window = MouseWindow::new(self.scale);
+        }
+        if let Some(window) = self.mouse_window.as_mut() {
+            window.show(&prey);
+        }
     }
 
     fn on_timer(&mut self) {
@@ -454,8 +490,7 @@ impl Pet {
     }
 
     fn toggle_roam(&mut self) {
-        self.cat.roam = !self.cat.roam;
-        self.cat.mouse = self.cat.pos;
+        self.cat.toggle_roam();
         self.save_state();
     }
 
@@ -759,8 +794,28 @@ impl Pet {
     }
 }
 
+/// Pushes `hdc_mem` to a layered window centered on `center`.
+pub unsafe fn present(hwnd: HWND, hdc_screen: HDC, hdc_mem: HDC, side: i32, center: Point) {
+    let half = side as f64 / 2.0;
+    let dst = POINT {
+        x: (center.x - half).round() as i32,
+        y: (center.y - half).round() as i32,
+    };
+    let size = SIZE { cx: side, cy: side };
+    let src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    UpdateLayeredWindow(
+        hwnd, hdc_screen, &dst, &size, hdc_mem, &src, 0, &blend, ULW_ALPHA,
+    );
+}
+
 /// Creates a top-down 32bpp DIB (still **not selected** into any DC).
-unsafe fn make_dib(dc_for_creation: HDC, side: i32) -> Option<(HBITMAP, *mut u8)> {
+pub unsafe fn make_dib(dc_for_creation: HDC, side: i32) -> Option<(HBITMAP, *mut u8)> {
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -966,7 +1021,7 @@ pub fn run(options: Options) -> Result<(), String> {
         let side = pixel_side(scale);
 
         let hinstance = GetModuleHandleW(null());
-        let class_name = wide("DeskNekoWindow");
+        let class_name = wide(WINDOW_CLASS);
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -1066,6 +1121,8 @@ pub fn run(options: Options) -> Result<(), String> {
             // Speed follows the DPI, otherwise at 125%/150% the cat would look
             // slower than the web version (10 px per tick in CSS px).
             cat: Cat::new(start, start, options.speed * scale, seed),
+            perch: None,
+            mouse_window: None,
             state,
             player: Player::default(),
             click_through: options.click_through,

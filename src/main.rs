@@ -7,7 +7,9 @@
 mod app;
 mod autostart;
 mod config;
+mod desktop;
 mod i18n;
+mod mouse_window;
 mod pet_window;
 mod sound;
 mod sprites;

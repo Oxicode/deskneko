@@ -15,6 +15,9 @@ use crate::sprites::{Anim, Cell};
 /// Distance (px) at which the cat considers it has "arrived" at the cursor.
 pub const IDLE_STOP_DISTANCE: f64 = 48.0;
 
+/// Ticks with the mouth open during a meow.
+const MEOW_TICKS: u32 = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -34,6 +37,15 @@ pub struct Bounds {
     pub min_y: f64,
     pub max_x: f64,
     pub max_y: f64,
+}
+
+/// The mouse the cat runs after while roaming.
+#[derive(Clone, Copy, Debug)]
+pub struct Prey {
+    pub pos: Point,
+    /// -1 runs left, 1 runs right.
+    pub dir: f64,
+    pub frame: u32,
 }
 
 /// xorshift64* — enough randomness for "occasionally nap",
@@ -73,6 +85,15 @@ pub struct Cat {
     pub roam: bool,
     /// Sound to make now; the window plays it and clears it.
     pub sound: Option<Sound>,
+    /// Ticks left with the mouth open.
+    mouth: u32,
+    pub prey: Option<Prey>,
+    /// Nobody is using the computer: naps last until somebody is back.
+    away: bool,
+    /// The target is a spot on a window: go exactly there, not just near.
+    pub perched: bool,
+    /// The cat would like to climb a window; the window code looks for one.
+    pub seek_perch: bool,
     /// Spritesheet cell to draw right now.
     pub cell: Cell,
     rng: Rng,
@@ -94,6 +115,11 @@ impl Cat {
             grab_stop: true,
             roam: false,
             sound: None,
+            mouth: 0,
+            prey: None,
+            away: false,
+            perched: false,
+            seek_perch: false,
             cell: Anim::Idle.cells()[0],
             rng: Rng::new(seed),
         }
@@ -107,6 +133,8 @@ impl Cat {
     /// One loop tick (~100 ms). Updates `cell` and `pos`.
     pub fn tick(&mut self, bounds: Bounds) {
         self.frame_count = self.frame_count.wrapping_add(1);
+        self.mouth = self.mouth.saturating_sub(1);
+        self.run_prey(bounds);
 
         if self.grabbing {
             // While the user drags, the cat chases nothing.
@@ -133,14 +161,18 @@ impl Cat {
             return;
         }
 
-        if (dist < self.speed || dist < IDLE_STOP_DISTANCE) && !self.force_sleep {
+        let near = !self.perched && dist < IDLE_STOP_DISTANCE;
+        if (dist < self.speed || near) && !self.force_sleep {
+            if self.perched {
+                self.pos = self.mouse;
+            }
             self.idle(bounds);
             // Sitting awake: a meow every ~3 minutes on average.
             if self.idle_anim.is_none() && self.rng.next().is_multiple_of(1800) {
-                self.sound = Some(Sound::Meow);
+                self.meow();
             }
-            if self.roam && self.idle_anim.is_none() && self.rng.next().is_multiple_of(40) {
-                self.pick_roam_target();
+            if self.roam && self.idle_anim.is_none() && !self.away {
+                self.next_roam_move(bounds);
             }
             return;
         }
@@ -162,6 +194,92 @@ impl Cat {
         self.pos.y -= ny * self.speed;
         self.pos.x = self.pos.x.clamp(bounds.min_x, bounds.max_x);
         self.pos.y = self.pos.y.clamp(bounds.min_y, bounds.max_y);
+    }
+
+    fn meow(&mut self) {
+        self.sound = Some(Sound::Meow);
+        self.mouth = MEOW_TICKS;
+    }
+
+    /// Sitting while roaming: sometimes a mouse shows up, sometimes the cat
+    /// goes for a stroll or climbs a window.
+    fn next_roam_move(&mut self, bounds: Bounds) {
+        if self.prey.is_some() {
+            return;
+        }
+        if !self.perched && self.rng.next().is_multiple_of(900) {
+            // It runs towards the farther side, starting next to the cat.
+            let dir = if self.pos.x * 2.0 > bounds.min_x + bounds.max_x {
+                -1.0
+            } else {
+                1.0
+            };
+            let pos = Point::new(self.pos.x + dir * self.speed * 6.4, self.pos.y);
+            self.prey = Some(Prey { pos, dir, frame: 0 });
+        } else if self.rng.next().is_multiple_of(40) {
+            // On a window it tends to stay there, walking along the edge.
+            let odds = if self.perched { 4 } else { 1 };
+            if self.rng.next() % 6 < odds {
+                self.seek_perch = true;
+            } else {
+                self.perched = false;
+                self.pick_roam_target();
+            }
+        }
+    }
+
+    /// The mouse is a bit faster than the cat and leaves through the side.
+    fn run_prey(&mut self, bounds: Bounds) {
+        let Some(prey) = self.prey.as_mut() else {
+            return;
+        };
+        prey.pos.x += prey.dir * self.speed * 1.1;
+        prey.frame += 1;
+        let pos = prey.pos;
+        if !self.force_sleep && !self.grabbing {
+            self.mouse = pos;
+        }
+        if pos.x <= bounds.min_x || pos.x >= bounds.max_x {
+            self.prey = None;
+        }
+    }
+
+    /// Random number for the window code (which spot to climb to).
+    pub fn random(&mut self) -> u64 {
+        self.rng.next()
+    }
+
+    /// Target on a window, or `None` when that spot is gone. A cat that is
+    /// already there moves along with the window.
+    pub fn set_perch(&mut self, spot: Option<Point>) {
+        match spot {
+            Some(spot) => {
+                if self.perched && self.pos == self.mouse && !self.grabbing {
+                    self.pos = spot;
+                }
+                self.mouse = spot;
+                self.perched = true;
+            }
+            None => {
+                self.mouse = self.pos;
+                self.perched = false;
+            }
+        }
+    }
+
+    pub fn set_away(&mut self, away: bool) {
+        if self.away && !away && !self.force_sleep && self.idle_anim == Some(Anim::Sleeping) {
+            self.reset_idle_animation();
+            self.sound = Some(Sound::Wake);
+        }
+        self.away = away;
+    }
+
+    pub fn toggle_roam(&mut self) {
+        self.roam = !self.roam;
+        self.mouse = self.pos;
+        self.prey = None;
+        self.perched = false;
     }
 
     /// Next stroll: one of the 8 directions, 10 to 35 steps away.
@@ -193,7 +311,7 @@ impl Cat {
             self.idle_anim = Some(options[pick]);
         }
 
-        if self.force_sleep {
+        if self.force_sleep || (self.away && self.idle_anim.is_none()) {
             self.idle_anim = Some(Anim::Sleeping);
         }
 
@@ -212,7 +330,7 @@ impl Cat {
                 if self.idle_anim_frame == 8 && self.rng.next().is_multiple_of(4) {
                     self.sound = Some(Sound::Sleep);
                 }
-                if self.idle_anim_frame > 192 && !self.force_sleep {
+                if self.idle_anim_frame > 192 && !self.force_sleep && !self.away {
                     if self.rng.next().is_multiple_of(4) {
                         self.sound = Some(Sound::Wake);
                     }
@@ -232,7 +350,11 @@ impl Cat {
                 }
             }
             _ => {
-                self.cell = Anim::Idle.cells()[0];
+                self.cell = if self.mouth > 0 {
+                    Anim::Tired.cells()[0]
+                } else {
+                    Anim::Idle.cells()[0]
+                };
                 return;
             }
         }
@@ -247,13 +369,15 @@ impl Cat {
         self.force_sleep = !self.force_sleep;
         if self.force_sleep {
             // Sleeps exactly where it is: the target becomes the cat itself.
+            self.perched &= self.pos == self.mouse;
             self.mouse = self.pos;
         }
     }
 
     pub fn begin_grab(&mut self) {
         self.grabbing = true;
-        self.sound = Some(Sound::Meow);
+        self.perched = false;
+        self.meow();
         self.grab_stop = true;
     }
 

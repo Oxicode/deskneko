@@ -94,6 +94,9 @@ impl Anim {
     }
 }
 
+/// Mouse sheet: 3 frames per row, running left (row 0) and right (row 1).
+pub const MOUSE_FRAMES: u32 = 3;
+
 /// Decoded spritesheet (frame 0 of the GIF, straight alpha RGBA).
 pub struct Sheet {
     width: u32,
@@ -104,7 +107,15 @@ pub struct Sheet {
 impl Sheet {
     pub fn load(skin: &str) -> Result<Sheet, String> {
         let bytes = skin_bytes(skin).ok_or_else(|| format!("unknown skin: {skin}"))?;
+        Sheet::decode(skin, bytes, COLS, ROWS)
+    }
 
+    pub fn load_mouse() -> Result<Sheet, String> {
+        let bytes = include_bytes!("../assets/mouse.gif");
+        Sheet::decode("mouse", bytes, MOUSE_FRAMES, 2)
+    }
+
+    fn decode(skin: &str, bytes: &[u8], cols: u32, rows: u32) -> Result<Sheet, String> {
         let mut opts = gif::DecodeOptions::new();
         opts.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = opts
@@ -117,11 +128,11 @@ impl Sheet {
             .ok_or_else(|| format!("GIF has no frames ({skin})"))?;
 
         let (width, height) = (frame.width as u32, frame.height as u32);
-        if width < CELL * COLS || height < CELL * ROWS {
+        if width < CELL * cols || height < CELL * rows {
             return Err(format!(
                 "spritesheet {skin} is {width}x{height}, expected at least {}x{}",
-                CELL * COLS,
-                CELL * ROWS
+                CELL * cols,
+                CELL * rows
             ));
         }
 
