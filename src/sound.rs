@@ -34,9 +34,9 @@ fn scaled(wav: &[u8], level: u8) -> Vec<u8> {
         _ => 1.0,
     };
     let mut out = wav.to_vec();
-    for s in out[WAV_HEADER..].chunks_exact_mut(2) {
-        let v = i16::from_le_bytes([s[0], s[1]]) as f32 * gain;
-        s.copy_from_slice(&(v as i16).to_le_bytes());
+    for sample in out[WAV_HEADER..].as_chunks_mut::<2>().0 {
+        let v = i16::from_le_bytes(*sample) as f32 * gain;
+        *sample = (v as i16).to_le_bytes();
     }
     out
 }

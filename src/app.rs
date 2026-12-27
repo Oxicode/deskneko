@@ -48,6 +48,10 @@ pub struct Prey {
     pub frame: u32,
 }
 
+/// Falling, in px at 100% scale: acceleration (px/s²) and top speed (px/s).
+const GRAVITY: f64 = 2500.0;
+const MAX_FALL: f64 = 1800.0;
+
 /// xorshift64* — enough randomness for "occasionally nap",
 /// without pulling in the `rand` crate.
 struct Rng(u64);
@@ -92,8 +96,12 @@ pub struct Cat {
     away: bool,
     /// The target is a spot on a window: go exactly there, not just near.
     pub perched: bool,
+    /// Its paws are on that window: it moves with it and falls without it.
+    standing: bool,
     /// The cat would like to climb a window; the window code looks for one.
     pub seek_perch: bool,
+    /// Speed (px/s) while in the air: dropped, thrown, or its window is gone.
+    pub falling: Option<Point>,
     /// Spritesheet cell to draw right now.
     pub cell: Cell,
     rng: Rng,
@@ -119,7 +127,9 @@ impl Cat {
             prey: None,
             away: false,
             perched: false,
+            standing: false,
             seek_perch: false,
+            falling: None,
             cell: Anim::Idle.cells()[0],
             rng: Rng::new(seed),
         }
@@ -144,6 +154,11 @@ impl Cat {
             return;
         }
 
+        if self.falling.is_some() {
+            self.cell = Anim::ScratchWallN.cell(self.frame_count);
+            return;
+        }
+
         if self.roam && !self.force_sleep {
             // The usable area can shrink (monitor unplugged): keep the target reachable.
             self.mouse.x = self.mouse.x.clamp(bounds.min_x, bounds.max_x);
@@ -165,6 +180,7 @@ impl Cat {
         if (dist < self.speed || near) && !self.force_sleep {
             if self.perched {
                 self.pos = self.mouse;
+                self.standing = true;
             }
             self.idle(bounds);
             // Sitting awake: a meow every ~3 minutes on average.
@@ -222,7 +238,7 @@ impl Cat {
             if self.rng.next() % 6 < odds {
                 self.seek_perch = true;
             } else {
-                self.perched = false;
+                self.leave_perch();
                 self.pick_roam_target();
             }
         }
@@ -249,22 +265,63 @@ impl Cat {
         self.rng.next()
     }
 
-    /// Target on a window, or `None` when that spot is gone. A cat that is
-    /// already there moves along with the window.
+    fn leave_perch(&mut self) {
+        self.perched = false;
+        self.standing = false;
+        self.seek_perch = false;
+    }
+
+    /// Where the target on the window is now, or `None` when it is gone. A
+    /// cat standing there moves along with the window, or falls.
     pub fn set_perch(&mut self, spot: Option<Point>) {
         match spot {
             Some(spot) => {
-                if self.perched && self.pos == self.mouse && !self.grabbing {
-                    self.pos = spot;
+                if self.standing {
+                    self.pos.x += spot.x - self.mouse.x;
+                    self.pos.y += spot.y - self.mouse.y;
                 }
                 self.mouse = spot;
-                self.perched = true;
             }
             None => {
+                if self.standing {
+                    self.fall(Point::new(0.0, 0.0));
+                }
+                self.leave_perch();
                 self.mouse = self.pos;
-                self.perched = false;
             }
         }
+    }
+
+    pub fn fall(&mut self, speed: Point) {
+        self.reset_idle_animation();
+        self.falling = Some(speed);
+    }
+
+    /// Moves a falling cat for `dt` seconds. It bounces off the sides; where
+    /// it lands is up to the window code.
+    pub fn fall_step(&mut self, dt: f64, scale: f64, bounds: Bounds) {
+        let Some(v) = self.falling.as_mut() else {
+            return;
+        };
+        v.y = (v.y + GRAVITY * scale * dt).min(MAX_FALL * scale);
+        self.pos.x += v.x * dt;
+        self.pos.y += v.y * dt;
+        if self.pos.x < bounds.min_x || self.pos.x > bounds.max_x {
+            v.x *= -0.5;
+            self.pos.x = self.pos.x.clamp(bounds.min_x, bounds.max_x);
+        }
+        if self.pos.y < bounds.min_y {
+            self.pos.y = bounds.min_y;
+            v.y = v.y.max(0.0);
+        }
+    }
+
+    pub fn land(&mut self, at: Point, perched: bool) {
+        self.falling = None;
+        self.pos = at;
+        self.mouse = at;
+        self.perched = perched;
+        self.standing = perched;
     }
 
     pub fn set_away(&mut self, away: bool) {
@@ -279,7 +336,8 @@ impl Cat {
         self.roam = !self.roam;
         self.mouse = self.pos;
         self.prey = None;
-        self.perched = false;
+        self.falling = None;
+        self.leave_perch();
     }
 
     /// Next stroll: one of the 8 directions, 10 to 35 steps away.
@@ -369,14 +427,19 @@ impl Cat {
         self.force_sleep = !self.force_sleep;
         if self.force_sleep {
             // Sleeps exactly where it is: the target becomes the cat itself.
-            self.perched &= self.pos == self.mouse;
+            if self.pos != self.mouse {
+                self.leave_perch();
+            }
+            self.seek_perch = false;
             self.mouse = self.pos;
         }
     }
 
     pub fn begin_grab(&mut self) {
         self.grabbing = true;
-        self.perched = false;
+        self.falling = None;
+        self.prey = None;
+        self.leave_perch();
         self.meow();
         self.grab_stop = true;
     }

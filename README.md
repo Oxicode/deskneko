@@ -32,6 +32,7 @@ The final executable lands in `target\release\deskneko.exe` (~240 KB, sprites em
 | Chase the mouse | automatic |
 | Roam freely instead | tray menu or `--roam` |
 | Chase a mouse, climb windows | on its own, now and then, while roaming |
+| Fall and stick | while roaming, drop or throw the cat: it lands on the window below, or on the taskbar |
 | Nap while you are away | after 5 minutes without keyboard or mouse input |
 | Meow | now and then while sitting, napping or waking up, and when you grab it; volume in tray menu › Sound (off, 1, 2, 3) or `--sound` |
 | Mouse passes through the cat | **default**; `Win+Alt+C` or the tray menu toggles it |

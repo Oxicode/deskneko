@@ -16,7 +16,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -47,32 +47,44 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, UpdateLayeredWindow, CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER, HHOOK, HICON,
     HWND_TOPMOST, ICONINFO, IDC_ARROW, IDI_APPLICATION, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WH_MOUSE_LL, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    MF_STRING, MSG, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WH_MOUSE_LL,
+    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::app::{Bounds, Cat, Point, IDLE_STOP_DISTANCE};
 use crate::config::{Hotkeys, Options, State};
-use crate::desktop::{idle_ms, stands_inside, Perch};
+use crate::desktop::{fullscreen_over, idle_ms, stands_inside, Perch};
 use crate::i18n::{Lang, Msg};
 use crate::mouse_window::MouseWindow;
 use crate::sound::{Player, Sound, MAX_LEVEL};
-use crate::sprites::{Anim, Sheet, CELL, SKINS};
+use crate::sprites::{Anim, Cell, Sheet, CELL, SKINS};
 
 pub const WINDOW_CLASS: &str = "DeskNekoWindow";
 const TIMER_ID: usize = 1;
 /// Separate, slow timer: only watches whether the cat is still in the topmost band.
 const TOPMOST_TIMER_ID: usize = 2;
 const TOPMOST_INTERVAL_MS: u32 = 2000;
+/// Smooth motion while falling or riding a window that moves.
+const FAST_TIMER_ID: usize = 3;
+const FAST_INTERVAL_MS: u32 = 15;
+/// The ride goes back to the normal tick after this long without moving.
+const RIDE_MS: u128 = 500;
 const TRAY_UID: u32 = 1;
 /// Without input for this long, the cat naps until somebody is back.
 const AWAY_MS: u32 = 5 * 60 * 1000;
 /// Feet of the sitting cat, in sheet pixels below the center of the cell.
 const FOOT: f64 = 13.0;
+/// Dropping the cat this close to a window edge sticks it there.
+const SNAP: f64 = 24.0;
+/// Slower releases (px/s) just drop the cat; faster ones throw it, up to the limit.
+const THROW_MIN: f64 = 300.0;
+const THROW_MAX: f64 = 2500.0;
+/// Only the end of the drag counts for the throw.
+const THROW_MS: u128 = 80;
 
 /// Private window messages (above `WM_APP`).
 const WM_TRAY: u32 = WM_APP + 1;
@@ -114,6 +126,35 @@ pub fn pixel_side(scale: f64) -> i32 {
 struct Drag {
     start_cursor: POINT,
     start_pos: Point,
+    was_falling: bool,
+    /// Recent cursor positions, for the speed when it is released.
+    trail: Vec<(Instant, POINT)>,
+}
+
+impl Drag {
+    /// A click with a shaky hand, not a drag.
+    fn is_click(&self) -> bool {
+        let mut now = POINT { x: 0, y: 0 };
+        let (dx, dy) = unsafe {
+            GetCursorPos(&mut now);
+            (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG))
+        };
+        (now.x - self.start_cursor.x).abs() <= dx && (now.y - self.start_cursor.y).abs() <= dy
+    }
+
+    /// Cursor speed (px/s) at the end of the drag.
+    fn speed(&self) -> Point {
+        let mut now = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut now) };
+        let recent = |(t, _): &&(Instant, POINT)| t.elapsed().as_millis() < THROW_MS;
+        let Some((t, p)) = self.trail.iter().find(recent) else {
+            return Point::new(0.0, 0.0);
+        };
+        let dt = t.elapsed().as_secs_f64().max(0.015);
+        let (x, y) = ((now.x - p.x) as f64 / dt, (now.y - p.y) as f64 / dt);
+        let limit = (THROW_MAX / x.hypot(y).max(1.0)).min(1.0);
+        Point::new(x * limit, y * limit)
+    }
 }
 
 struct Pet {
@@ -133,6 +174,14 @@ struct Pet {
     perch: Option<Perch>,
     /// Only exists while there is a mouse to chase.
     mouse_window: Option<MouseWindow>,
+    /// Cell and position on screen; `None` when the pixels are out of date.
+    drawn: Option<(Cell, Point)>,
+    /// Last step of the fast timer, while it runs.
+    fast: Option<Instant>,
+    /// Last time the window under the cat moved.
+    ride: Option<Instant>,
+    /// Out of the way of a full screen video or game.
+    hidden: bool,
     state: State,
     player: Player,
     click_through: bool,
@@ -185,23 +234,37 @@ impl Pet {
         }
     }
 
+    /// Shows the cat as it is now. Most ticks change nothing (it sits or
+    /// sleeps), so only what is different is redrawn.
     fn render(&mut self) {
-        let out = unsafe { std::slice::from_raw_parts_mut(self.bits, self.pixel_count) };
-        self.sheet.blit(self.cat.cell, self.scale, out);
-        self.present();
+        let now = (self.cat.cell, self.cat.pos);
+        if self.drawn == Some(now) {
+            return;
+        }
+        if self.drawn.is_none_or(|(cell, _)| cell != now.0) {
+            let out = unsafe { std::slice::from_raw_parts_mut(self.bits, self.pixel_count) };
+            self.sheet.blit(now.0, self.scale, out);
+        }
+        self.drawn = Some(now);
+        unsafe { present(self.hwnd, self.hdc_screen, self.hdc_mem, self.side, now.1) };
     }
 
-    /// Pushes the DIB to the screen and repositions the window, in a single call.
-    fn present(&mut self) {
+    /// The hook makes Windows call us on every mouse movement: it is only
+    /// worth it while the cat chases the cursor.
+    fn update_hook(&mut self) {
         unsafe {
-            present(
-                self.hwnd,
-                self.hdc_screen,
-                self.hdc_mem,
-                self.side,
-                self.cat.pos,
-            )
-        };
+            if self.cat.roam && !self.hook.is_null() {
+                UnhookWindowsHookEx(self.hook);
+                self.hook = null_mut();
+                HOOK_SEEN.store(false, Ordering::Relaxed);
+            } else if !self.cat.roam && self.hook.is_null() {
+                let module = GetModuleHandleW(null());
+                self.hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
+                if self.hook.is_null() {
+                    eprintln!("deskneko: {}", self.text(&Msg::HookUnavailable));
+                }
+            }
+        }
     }
 
     /// Z-order watchdog. Other apps (borderless "fullscreen" windows, explorer
@@ -212,9 +275,25 @@ impl Pet {
     /// style is gone, or a **normal** window sits in front covering the sprite.
     /// Windows that genuinely are topmost (Task Manager, menus, tooltips) and
     /// owned popups (menus, dialogs) are respected — no fighting.
-    fn keep_on_top(&self) {
+    fn keep_on_top(&mut self) {
         if self.menu_open {
             return;
+        }
+        let hide = self.cat.roam && fullscreen_over(self.hwnd);
+        if hide != self.hidden {
+            self.hidden = hide;
+            unsafe {
+                if hide {
+                    // Nothing to do until the video or game ends.
+                    KillTimer(self.hwnd, TIMER_ID);
+                    self.cat.prey = None;
+                    self.mouse_window = None;
+                    ShowWindow(self.hwnd, SW_HIDE);
+                } else {
+                    SetTimer(self.hwnd, TIMER_ID, self.interval_ms, None);
+                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
         }
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
@@ -300,40 +379,101 @@ impl Pet {
         let dx = self.cat.pos.x - self.cat.mouse.x;
         let dy = self.cat.pos.y - self.cat.mouse.y;
         let close = (dx * dx + dy * dy).sqrt() < IDLE_STOP_DISTANCE;
-        HOOK_ARMED.store(
-            close && !self.cat.roam && !self.hook.is_null(),
-            Ordering::Relaxed,
-        );
+        HOOK_ARMED.store(close && !self.hook.is_null(), Ordering::Relaxed);
     }
 
     /// Looks for a window when the cat wants to climb one, and keeps the
     /// target on it if the window moves.
     fn update_perch(&mut self, bounds: Bounds) {
-        let foot = FOOT * self.scale;
-        if std::mem::take(&mut self.cat.seek_perch) {
-            let random = self.cat.random();
-            let along = self
-                .perch
-                .filter(|_| self.cat.perched)
-                .and_then(|p| p.along(random));
-            let perch = along.or_else(|| Perch::find(bounds, foot, random));
-            // The cat is not on the new spot yet: it has to walk there.
-            self.cat.set_perch(None);
-            self.perch = perch;
-            if let Some(spot) = perch.and_then(|p| p.spot()) {
-                self.cat.perched = true;
-                self.cat.mouse = Point::new(spot.x as f64, spot.y as f64 - foot);
-            }
+        if !self.cat.roam {
             return;
         }
-        if self.cat.perched {
-            let spot = self
-                .perch
-                .and_then(|p| p.spot())
+        let foot = FOOT * self.scale;
+        let spot_of = |perch: Perch| {
+            perch
+                .spot()
                 .filter(|p| stands_inside(*p, foot, bounds))
-                .map(|p| Point::new(p.x as f64, p.y as f64 - foot));
-            self.cat.set_perch(spot);
+                .map(|p| Point::new(p.x as f64, p.y as f64 - foot))
+        };
+        if std::mem::take(&mut self.cat.seek_perch) {
+            let random = self.cat.random();
+            // Already on a window: walk along it, or stay if that spot is no good.
+            let next = if self.cat.perched {
+                self.perch.and_then(|p| p.elsewhere(random))
+            } else {
+                Perch::find(bounds, foot, random)
+            };
+            if let Some((perch, spot)) = next.and_then(|p| Some((p, spot_of(p)?))) {
+                self.perch = Some(perch);
+                self.cat.mouse = spot;
+                self.cat.perched = true;
+            }
         }
+        if self.cat.perched {
+            let spot = self.perch.and_then(spot_of);
+            let before = self.cat.pos;
+            self.cat.set_perch(spot);
+            if self.cat.pos != before {
+                self.ride = Some(Instant::now());
+            }
+            if self.cat.falling.is_some() || self.cat.pos != before {
+                self.start_fast_timer();
+            }
+        }
+    }
+
+    fn start_fast_timer(&mut self) {
+        if self.fast.is_none() {
+            self.fast = Some(Instant::now());
+            unsafe { SetTimer(self.hwnd, FAST_TIMER_ID, FAST_INTERVAL_MS, None) };
+        }
+    }
+
+    fn on_fast_timer(&mut self) {
+        // A message posted before the timer was stopped can still arrive.
+        let Some(last) = self.fast else {
+            return;
+        };
+        self.fast = Some(Instant::now());
+        let bounds = self.bounds();
+        if self.cat.falling.is_some() {
+            let feet = self.feet();
+            let dt = last.elapsed().as_secs_f64().min(0.05);
+            self.cat.fall_step(dt, self.scale, bounds);
+            if !self.land_between(feet, self.feet(), bounds) && self.cat.pos.y >= bounds.max_y {
+                let floor = Point::new(self.cat.pos.x, bounds.max_y);
+                self.cat.land(floor, false);
+            }
+        } else if self.cat.perched && !self.cat.seek_perch {
+            self.update_perch(bounds);
+        }
+        self.render();
+
+        let riding = self.ride.is_some_and(|t| t.elapsed().as_millis() < RIDE_MS);
+        if self.cat.falling.is_none() && !riding {
+            self.fast = None;
+            unsafe { KillTimer(self.hwnd, FAST_TIMER_ID) };
+        }
+    }
+
+    fn feet(&self) -> f64 {
+        self.cat.pos.y + FOOT * self.scale
+    }
+
+    /// Leaves the cat on the first window edge between two heights of its feet.
+    fn land_between(&mut self, from: f64, to: f64, bounds: Bounds) -> bool {
+        let foot = FOOT * self.scale;
+        let reach = self.side as f64 / 2.0;
+        let Some((perch, spot)) = Perch::below(self.cat.pos.x, from, to, reach) else {
+            return false;
+        };
+        if !stands_inside(spot, foot, bounds) {
+            return false;
+        }
+        self.perch = Some(perch);
+        let at = Point::new(spot.x as f64, spot.y as f64 - foot);
+        self.cat.land(at, true);
+        true
     }
 
     fn show_mouse(&mut self) {
@@ -371,17 +511,22 @@ impl Pet {
         self.drag = Some(Drag {
             start_cursor: cursor,
             start_pos: self.cat.pos,
+            was_falling: self.cat.falling.is_some(),
+            trail: vec![(Instant::now(), cursor)],
         });
         self.cat.begin_grab();
         self.render();
     }
 
     fn on_mouse_move(&mut self) {
-        let Some(drag) = self.drag.as_ref() else {
+        let Some(drag) = self.drag.as_mut() else {
             return;
         };
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut cursor) };
+        drag.trail
+            .retain(|(t, _)| t.elapsed().as_millis() < THROW_MS);
+        drag.trail.push((Instant::now(), cursor));
 
         let dx = (cursor.x - drag.start_cursor.x) as f64;
         let dy = (cursor.y - drag.start_cursor.y) as f64;
@@ -391,10 +536,9 @@ impl Pet {
     }
 
     fn on_lbutton_up(&mut self) {
-        if self.drag.is_none() {
+        let Some(drag) = self.drag.take() else {
             return;
-        }
-        self.drag = None;
+        };
         unsafe { ReleaseCapture() };
 
         // Do not let the cat be "forgotten" outside the visible area.
@@ -402,7 +546,36 @@ impl Pet {
         self.cat.pos.x = self.cat.pos.x.clamp(b.min_x, b.max_x);
         self.cat.pos.y = self.cat.pos.y.clamp(b.min_y, b.max_y);
         self.cat.end_grab();
+        if self.cat.roam {
+            self.let_go(&drag, b);
+        }
         self.render();
+    }
+
+    /// Released while roaming: sticks to a window edge nearby, or else falls.
+    /// After a plain click it goes on where it was.
+    fn let_go(&mut self, drag: &Drag, bounds: Bounds) {
+        let click = drag.is_click();
+        let mut speed = Point::new(0.0, 0.0);
+        let mut snap = SNAP * self.scale;
+        if click {
+            self.cat.land(drag.start_pos, false);
+            snap = 1.0;
+        } else {
+            let thrown = drag.speed();
+            if thrown.x.hypot(thrown.y) > THROW_MIN {
+                speed = thrown;
+                snap = 0.0;
+            }
+        }
+        let feet = self.feet();
+        if snap > 0.0 && self.land_between(feet - snap, feet + snap, bounds) {
+            return;
+        }
+        if !click || drag.was_falling {
+            self.cat.fall(speed);
+            self.start_fast_timer();
+        }
     }
 
     fn on_double_click(&mut self) {
@@ -411,8 +584,7 @@ impl Pet {
             unsafe { ReleaseCapture() };
             self.cat.end_grab();
         }
-        self.cat.toggle_sleep();
-        self.render();
+        self.toggle_sleep();
     }
 
     fn save_state(&self) {
@@ -458,6 +630,7 @@ impl Pet {
         match Sheet::load(skin) {
             Ok(sheet) => {
                 self.sheet = sheet;
+                self.drawn = None;
                 self.state.skin = skin.to_string();
                 self.save_state();
                 self.render();
@@ -491,6 +664,7 @@ impl Pet {
 
     fn toggle_roam(&mut self) {
         self.cat.toggle_roam();
+        self.update_hook();
         self.save_state();
     }
 
@@ -503,6 +677,13 @@ impl Pet {
 
     fn toggle_sleep(&mut self) {
         self.cat.toggle_sleep();
+        if self.cat.roam && self.cat.force_sleep && !self.cat.perched {
+            // Asleep halfway along a window edge: still on that window.
+            let (feet, bounds) = (self.feet(), self.bounds());
+            if self.cat.falling.is_none() {
+                self.land_between(feet - 1.0, feet + 1.0, bounds);
+            }
+        }
         self.render();
     }
 
@@ -542,6 +723,7 @@ impl Pet {
             self.bitmap = bitmap;
             self.bits = bits;
         }
+        self.drawn = None;
 
         self.side = side;
         self.pixel_count = (side as usize) * (side as usize) * 4;
@@ -787,6 +969,7 @@ impl Pet {
         }
         KillTimer(self.hwnd, TIMER_ID);
         KillTimer(self.hwnd, TOPMOST_TIMER_ID);
+        KillTimer(self.hwnd, FAST_TIMER_ID);
         SelectObject(self.hdc_mem, self.old_bitmap);
         DeleteObject(self.bitmap);
         DeleteDC(self.hdc_mem);
@@ -949,6 +1132,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER => {
             if wparam == TIMER_ID {
                 pet.on_timer();
+            } else if wparam == FAST_TIMER_ID {
+                pet.on_fast_timer();
             } else if wparam == TOPMOST_TIMER_ID {
                 pet.keep_on_top();
             }
@@ -1123,6 +1308,10 @@ pub fn run(options: Options) -> Result<(), String> {
             cat: Cat::new(start, start, options.speed * scale, seed),
             perch: None,
             mouse_window: None,
+            drawn: None,
+            fast: None,
+            ride: None,
+            hidden: false,
             state,
             player: Player::default(),
             click_through: options.click_through,
@@ -1155,11 +1344,7 @@ pub fn run(options: Options) -> Result<(), String> {
         // Global mouse hook (WH_MOUSE_LL). If the system refuses it, the cat
         // keeps working through GetCursorPos.
         HOOK_HWND.store(hwnd as isize, Ordering::Relaxed);
-        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinstance, 0);
-        pet.hook = hook;
-        if hook.is_null() {
-            eprintln!("deskneko: {}", Msg::HookUnavailable.text(lang));
-        }
+        pet.update_hook();
 
         let pet_ptr = Box::into_raw(pet);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, pet_ptr as isize);
