@@ -1,13 +1,17 @@
-//! Cat sprites: the GIF is a static 256x128 spritesheet (8x4 grid of
-//! 32x32 cells).
+//! Cat sprites: the GIF is a static 1024x512 spritesheet (8x4 grid of
+//! 32x32 cells, drawn `DETAIL` times larger so they scale down smoothly).
 //!
 //! The GIFs are embedded in the binary via `include_bytes!`, so the executable
 //! runs on its own, with no asset folder beside it.
 
 use std::io::Cursor;
 
-/// Side of each cell in the original spritesheet.
+/// Side of each cell, in px at 100% scale.
 pub const CELL: u32 = 32;
+/// Sheet pixels per px of the cell.
+const DETAIL: u32 = 4;
+/// Side of each cell in the sheet.
+const SHEET_CELL: u32 = CELL * DETAIL;
 /// Grid columns / rows.
 pub const COLS: u32 = 8;
 pub const ROWS: u32 = 4;
@@ -100,7 +104,6 @@ pub const MOUSE_FRAMES: u32 = 3;
 /// Decoded spritesheet (frame 0 of the GIF, straight alpha RGBA).
 pub struct Sheet {
     width: u32,
-    height: u32,
     rgba: Vec<u8>,
 }
 
@@ -128,84 +131,78 @@ impl Sheet {
             .ok_or_else(|| format!("GIF has no frames ({skin})"))?;
 
         let (width, height) = (frame.width as u32, frame.height as u32);
-        if width < CELL * cols || height < CELL * rows {
+        if width < SHEET_CELL * cols || height < SHEET_CELL * rows {
             return Err(format!(
                 "spritesheet {skin} is {width}x{height}, expected at least {}x{}",
-                CELL * cols,
-                CELL * rows
+                SHEET_CELL * cols,
+                SHEET_CELL * rows
             ));
         }
 
         Ok(Sheet {
             width,
-            height,
             rgba: frame.buffer[..].to_vec(),
         })
     }
 
-    /// Cell with straight alpha in RGBA, unscaled. Used to build the tray
+    /// Cell with straight alpha in RGBA, at 100% scale. Used to build the tray
     /// icon (32bpp icons expect non-premultiplied alpha).
     pub fn cell_rgba(&self, cell: Cell) -> Vec<u8> {
-        let (col, row) = (cell.0 as u32, cell.1 as u32);
-        let stride = (self.width * 4) as usize;
         let mut out = vec![0u8; (CELL * CELL * 4) as usize];
-
-        for y in 0..CELL {
-            let sy = row * CELL + y;
-            if sy >= self.height {
-                break;
-            }
-            for x in 0..CELL {
-                let sx = col * CELL + x;
-                if sx >= self.width {
-                    break;
-                }
-                let si = (sy as usize) * stride + (sx as usize) * 4;
-                let di = ((y * CELL + x) * 4) as usize;
-                out[di..di + 4].copy_from_slice(&self.rgba[si..si + 4]);
-            }
+        self.blit(cell, 1.0, &mut out);
+        for p in out.as_chunks_mut::<4>().0 {
+            let a = p[3] as u32;
+            let straight = |c: u8| (c as u32 * 255).checked_div(a).unwrap_or(0) as u8;
+            *p = [straight(p[2]), straight(p[1]), straight(p[0]), p[3]];
         }
         out
     }
 
-    /// Writes the given cell into `out`, scaled by `scale` (nearest
-    /// neighbor) and converted to **premultiplied BGRA** — the format
-    /// `UpdateLayeredWindow` requires with `AC_SRC_ALPHA`.
+    /// Writes the given cell into `out`, scaled by `scale` and converted to
+    /// **premultiplied BGRA** — the format `UpdateLayeredWindow` requires with
+    /// `AC_SRC_ALPHA`. Each pixel is the average of the sheet area it covers,
+    /// which keeps lines even at scales like 150%.
     ///
     /// `out` must have exactly `(CELL*scale)^2 * 4` bytes.
     pub fn blit(&self, cell: Cell, scale: f64, out: &mut [u8]) {
-        let side = (CELL as f64 * scale).round().max(1.0) as u32;
-        debug_assert_eq!(out.len(), (side * side * 4) as usize);
+        let side = (CELL as f64 * scale).round().max(1.0) as usize;
+        debug_assert_eq!(out.len(), side * side * 4);
 
-        let (col, row) = (cell.0 as u32, cell.1 as u32);
-        let row_stride = (self.width * 4) as usize;
-        let base_x = col * CELL;
-        let base_y = row * CELL;
+        let base_x = cell.0 as usize * SHEET_CELL as usize;
+        let base_y = cell.1 as usize * SHEET_CELL as usize;
+        let spans: Vec<_> = (0..side).map(|i| covered(i, side)).collect();
 
-        for dy in 0..side {
-            let sy = base_y + ((dy as f64) / scale) as u32;
-            if sy >= self.height {
-                continue;
-            }
-            let src_row = &self.rgba[(sy as usize) * row_stride..];
-            let dst_row = &mut out[(dy as usize) * (side as usize) * 4..];
-
-            for dx in 0..side {
-                let sx = base_x + ((dx as f64) / scale) as u32;
-                if sx >= self.width {
-                    continue;
+        for (row, ys) in out.chunks_exact_mut(side * 4).zip(&spans) {
+            for (d, xs) in row.as_chunks_mut::<4>().0.iter_mut().zip(&spans) {
+                let mut sum = [0f32; 4];
+                for &(y, wy) in ys {
+                    let line = (base_y + y) * self.width as usize + base_x;
+                    for &(x, wx) in xs {
+                        let s = &self.rgba[(line + x) * 4..][..4];
+                        let a = wy * wx * s[3] as f32;
+                        sum[0] += a * s[2] as f32 / 255.0;
+                        sum[1] += a * s[1] as f32 / 255.0;
+                        sum[2] += a * s[0] as f32 / 255.0;
+                        sum[3] += a;
+                    }
                 }
-                let s = &src_row[(sx as usize) * 4..][..4];
-                let a = s[3] as u32;
-                let d = &mut dst_row[(dx as usize) * 4..][..4];
-                // premultiply: BGRA
-                d[0] = ((s[2] as u32 * a) / 255) as u8;
-                d[1] = ((s[1] as u32 * a) / 255) as u8;
-                d[2] = ((s[0] as u32 * a) / 255) as u8;
-                d[3] = a as u8;
+                *d = sum.map(|v| v.round() as u8);
             }
         }
     }
+}
+
+/// Sheet pixels under pixel `i` of `side`, each with its share of it.
+fn covered(i: usize, side: usize) -> Vec<(usize, f32)> {
+    let size = SHEET_CELL as usize;
+    // In units of 1/side of a sheet pixel, so nothing is rounded.
+    let (from, to) = (i * size, (i + 1) * size);
+    (from / side..to.div_ceil(side))
+        .map(|p| {
+            let part = to.min((p + 1) * side) - from.max(p * side);
+            (p, part as f32 / size as f32)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -216,8 +213,12 @@ mod tests {
     fn all_skins_decode() {
         for (id, _) in SKINS {
             let sheet = Sheet::load(id).unwrap_or_else(|e| panic!("{id}: {e}"));
-            assert_eq!(sheet.width, 256, "{id}");
-            assert_eq!(sheet.height, 128, "{id}");
+            assert_eq!(sheet.width, SHEET_CELL * COLS, "{id}");
+            assert_eq!(
+                sheet.rgba.len() as u32,
+                sheet.width * SHEET_CELL * ROWS * 4,
+                "{id}"
+            );
         }
     }
 
@@ -275,6 +276,18 @@ mod tests {
         let mut out = vec![0u8; side * side * 4];
         sheet.blit(Alert.cells()[0], 2.0, &mut out);
         assert!(out.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+    }
+
+    #[test]
+    fn every_pixel_is_fully_covered_at_any_size() {
+        for side in [1, 16, 32, 40, 48, 56, 64, 97, 128, 200] {
+            for i in 0..side {
+                let spans = covered(i, side);
+                let total: f32 = spans.iter().map(|s| s.1).sum();
+                assert!((total - 1.0).abs() < 1e-4, "{i} of {side}: {total}");
+                assert!(spans.iter().all(|s| s.0 < SHEET_CELL as usize));
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 # Sprite sheets
 
-Six spritesheets, each **256×128** — a static GIF with an 8×4 grid of 32×32 cells
-and a transparent background. Frame 0 of the GIF holds the whole sheet; the cells
+Six spritesheets, each **1024×512** — a static GIF with an 8×4 grid of 128×128 cells
+and a transparent background. They are the original 256×128 sheets (32×32 cells)
+enlarged 4× with [xBRZ](https://sourceforge.net/projects/xbrz/); the app scales
+them down to the monitor's DPI. Frame 0 of the GIF holds the whole sheet; the cells
 are indexed by animation in `../src/sprites.rs`.
 
 | File | Skin |
@@ -13,7 +15,7 @@ are indexed by animation in `../src/sprites.rs`.
 | `deskneko-vaporwave.gif` | vaporwave |
 | `deskneko-pink.gif` | pink |
 
-`mouse.gif` (96×64) is the mouse the cat chases: 3 frames running left, 3 running
+`mouse.gif` (384×256, enlarged the same way) is the mouse the cat chases: 3 frames running left, 3 running
 right. Unlike the sheets above it is MIT, see the notices.
 
 The art is **public domain**, taken from the original `oneko` program — see

@@ -5,8 +5,9 @@ the classic `oneko` program, which is **public domain**.
 
 ## Cat sprites — public domain
 
-The six sheets in `assets/` are 256×128 sprite sheets (8×4 grid of 32×32 cells).
-Every cell is the original `oneko` bitmap, unchanged at the pixel level:
+The six sheets in `assets/` are 1024×512 sprite sheets (8×4 grid of 128×128 cells).
+Every cell is the original 32×32 `oneko` bitmap, enlarged 4× with the xBRZ
+filter (only its output is here, none of its code):
 
 | Sheet | `oneko` bitmap set |
 |---|---|
@@ -41,7 +42,7 @@ Neko pet from
 (`Pets/neko/animations.xml`), normalized and converted from MP3 to 16 kHz mono WAV.
 
 `assets/mouse.gif` holds the three mouse frames of the same file, plus their
-mirror image. That pet credits its sprites to [webneko.net](https://webneko.net/).
+mirror image, enlarged the same way. That pet credits its sprites to [webneko.net](https://webneko.net/).
 
 ```text
 MIT License

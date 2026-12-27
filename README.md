@@ -4,7 +4,7 @@ A cat that walks around your **Windows desktop** — it chases the mouse, sleeps
 
 ![32x32 layered window with per-pixel alpha, always on top](docs/deskneko.png)
 
-Six skins embedded in the executable (spritesheet 256×128, 8×4 grid of 32×32 cells).
+Six skins embedded in the executable (spritesheet 1024×512, 8×4 grid of 128×128 cells, shown at 32×32 × DPI).
 
 ## Download
 
