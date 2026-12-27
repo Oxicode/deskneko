@@ -11,17 +11,16 @@ pub const MAX_LEVEL: u8 = 3;
 pub const DEFAULT_LEVEL: u8 = 1;
 
 const WAV_HEADER: usize = 44;
-const MEOWS: [&[u8]; 3] = [
+const MEOWS: [&[u8]; 2] = [
     include_bytes!("../assets/meow-1.wav"),
     include_bytes!("../assets/meow-2.wav"),
-    include_bytes!("../assets/meow-3.wav"),
 ];
 const SLEEP: &[u8] = include_bytes!("../assets/sleep.wav");
 const WAKE: &[u8] = include_bytes!("../assets/wake.wav");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
-    /// Takes turns between the three meows.
+    /// Alternates between the two meows.
     Meow,
     Sleep,
     Wake,

@@ -35,8 +35,8 @@ Attribution is not required by that license; it is recorded here for clarity.
 
 ## Cat sounds — MIT
 
-`assets/meow-1.wav`, `meow-2.wav`, `meow-3.wav`, `sleep.wav` and `wake.wav` are
-the sounds of the Neko pet from
+`assets/meow-1.wav`, `meow-2.wav`, `sleep.wav` and `wake.wav` are sounds of the
+Neko pet from
 [Adrianotiger/desktopPet](https://github.com/Adrianotiger/desktopPet)
 (`Pets/neko/animations.xml`), normalized and converted from MP3 to 16 kHz mono WAV.
 
